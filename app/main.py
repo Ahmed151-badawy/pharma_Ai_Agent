@@ -33,7 +33,16 @@ async def lifespan(app: FastAPI):
         ensure_admin(session)
     get_kb().ensure_seed()
     logger.info("Pharma agent %s started", __version__)
-    yield
+    if not settings.mcp_enabled:
+        yield
+        return
+    from app.mcp_server import build_mcp_server, http_app
+
+    server = build_mcp_server()
+    app.state.mcp = http_app(server)
+    async with server.session_manager.run():
+        yield
+    app.state.mcp = None
 
 
 app = FastAPI(
@@ -93,6 +102,16 @@ def health():
     return {"status": "healthy", "service": "pharma-agent-backend", "version": __version__}
 
 
+async def mcp_endpoint(scope, receive, send):
+    """Hands /mcp and its discovery document to the MCP server; everything else no route has taken is a 404."""
+    mcp = getattr(app.state, "mcp", None)
+    path = scope.get("path", "")
+    if scope["type"] == "http" and mcp and (path == "/mcp" or path.startswith("/.well-known/oauth-protected-resource")):
+        await mcp(scope, receive, send)
+    else:
+        await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+
+
 @app.get("/ready", tags=["ops"])
 def ready():
     """Readiness probe: database reachable and knowledge base loaded."""
@@ -104,3 +123,6 @@ def ready():
         logger.exception("Readiness check failed")
         return JSONResponse({"status": "not_ready"}, status_code=503)
     return {"status": "ready", "knowledge_base_chunks": chunks}
+
+
+app.mount("/", mcp_endpoint)  # last, so that every other route comes first

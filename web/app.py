@@ -349,8 +349,22 @@ def render_citations(citations: list[dict]) -> None:
                     st.caption(f":material/notification_important: Inventory alerts · next {c['days_ahead']} days · {c['counts']}")
 
 
+def render_review(review: dict | None) -> None:
+    """What the second agent said about the answer."""
+    verdict = (review or {}).get("verdict")
+    if verdict == "approve":
+        again = " after one correction" if review.get("revisions") else ""
+        st.caption(f":material/verified: Checked against its sources by a second agent{again}")
+    elif verdict == "withheld":
+        with st.expander("Why there is no answer", icon=":material/gpp_maybe:"):
+            for problem in review["problems"]:
+                st.markdown(f"- {problem}")
+    elif verdict == "not_reviewed":
+        st.caption(":material/warning: Not reviewed: the second agent could not be reached. Check the sources yourself.")
+
+
 def stream_answer(prompt: str, sink: dict):
-    """Generator of answer tokens; collects citations in `sink` for rendering afterwards."""
+    """Generator of answer tokens; collects citations and the review in `sink` for rendering afterwards."""
     try:
         with api("POST", "/api/v1/chat/stream", json={"query": prompt, "session_id": st.session_state.session_id},
                  stream=True, timeout=120) as response:
@@ -362,6 +376,8 @@ def stream_answer(prompt: str, sink: dict):
                     yield data["text"]
                 elif event == "citations":
                     sink["citations"] = data["citations"]
+                elif event == "review":
+                    sink["review"] = data
                 elif event == "error":
                     yield f"\n\n⚠️ {data['detail']}"
     except requests.RequestException as exc:
@@ -405,13 +421,14 @@ def chat_page() -> None:
         avatar = ":material/person:" if message["role"] == "user" else ASSISTANT_AVATAR
         with st.chat_message(message["role"], avatar=avatar):
             st.markdown(message["content"])
+            render_review(message.get("review"))
             render_citations(message.get("citations", []))
 
     if prompt:
         with st.chat_message("assistant", avatar=ASSISTANT_AVATAR):
-            sink: dict = {"citations": []}
+            sink: dict = {"citations": [], "review": None}
             thinking = st.empty()
-            thinking.markdown(push_loader("Searching inventory and documents"), unsafe_allow_html=True)
+            thinking.markdown(push_loader("Searching inventory and documents, then checking the answer"), unsafe_allow_html=True)
 
             def tokens():
                 first = True
@@ -423,8 +440,9 @@ def chat_page() -> None:
 
             answer = st.write_stream(tokens())
             thinking.empty()
+            render_review(sink["review"])
             render_citations(sink["citations"])
-        messages.append({"role": "assistant", "content": answer, "citations": sink["citations"]})
+        messages.append({"role": "assistant", "content": answer, **sink})
 
 
 # ----------------------------------------------------------------------------- inventory

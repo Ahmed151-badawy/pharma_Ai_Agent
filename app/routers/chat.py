@@ -38,15 +38,16 @@ def chat(body: ChatRequest, request: Request, user: User = Depends(require_role(
         raise HTTPException(status_code=500, detail="Agent processing error. Check server logs.") from exc
     audit.record(session, "chat", user,
                  {"query": body.query[:500], "session_id": session_id, "tools": result.tools_used,
-                  "citations": len(result.citations)}, request)
+                  "citations": len(result.citations), "review": (result.review or {}).get("verdict")}, request)
     return ChatResponse(query=body.query, response=result.answer, session_id=session_id,
-                        citations=result.citations, tools_used=result.tools_used)
+                        citations=result.citations, tools_used=result.tools_used, review=result.review)
 
 
 @router.post("/chat/stream", dependencies=[Depends(chat_rate_limit)])
 def chat_stream(body: ChatRequest, request: Request, user: User = Depends(require_role("viewer")),
                 agent=Depends(agent_dependency)):
-    """Same as /chat but streams Server-Sent Events: session, tool_call, tool_result, token, citations, done."""
+    """Same as /chat but streams Server-Sent Events: session, tool_call, tool_result, review, token,
+    citations, done."""
     session_id = body.session_id or uuid.uuid4().hex
 
     def event_stream():

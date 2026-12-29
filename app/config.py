@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     groq_model: str = "openai/gpt-oss-120b"
     agent_recursion_limit: int = 12
     history_max_messages: int = 30
+    # A second agent checks every answer against the evidence before it is shown (app/team.py). Costs one more model call.
+    review_answers: bool = True
 
     # --- Auth ---
     jwt_secret: str | None = Field(
@@ -58,6 +60,12 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     chat_rate_limit_per_minute: int = 20
     login_rate_limit_per_minute: int = 10
+
+    # --- MCP server (app/mcp_server.py): Doesy's read-only tools for other AI assistants, at <public_url>/mcp ---
+    mcp_enabled: bool = True
+    mcp_rate_limit_per_minute: int = 60
+    public_url: str = "http://localhost:8000"  # where callers reach this API
+    mcp_allowed_hosts: str = ""  # comma-separated, further host names it is reached by
 
     # Comma-separated browser origins allowed to call the API (only needed for a browser-based SPA)
     cors_origins: str = ""

@@ -53,6 +53,16 @@ def authenticate(session: Session, username: str, password: str) -> User | None:
     return user if (user and valid and user.is_active) else None
 
 
+def user_from_token(session: Session, token: str) -> User | None:
+    """The active user a token belongs to. The role always comes from the database, not from the token."""
+    try:
+        payload = jwt.decode(token, _secret(), algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return None
+    user = session.scalar(select(User).where(User.username == payload.get("sub")))
+    return user if user is not None and user.is_active else None
+
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     session: Session = Depends(get_session),
@@ -60,14 +70,10 @@ def get_current_user(
     unauthorized = HTTPException(status_code=401, detail="Invalid or missing token.", headers={"WWW-Authenticate": "Bearer"})
     if credentials is None:
         raise unauthorized
-    try:
-        payload = jwt.decode(credentials.credentials, _secret(), algorithms=["HS256"])
-    except jwt.PyJWTError:
-        raise unauthorized from None
-    user = session.scalar(select(User).where(User.username == payload.get("sub")))
-    if user is None or not user.is_active:
+    user = user_from_token(session, credentials.credentials)
+    if user is None:
         raise unauthorized
-    return user  # role always comes from the database, not from the token
+    return user
 
 
 def require_role(minimum: str):

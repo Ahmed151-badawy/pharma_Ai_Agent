@@ -1,6 +1,9 @@
-"""LangGraph ReAct agent with: three tools, per-session memory, source citations and token streaming."""
+"""The assistant: a LangGraph ReAct agent with three tools, per-session memory, source citations and token streaming.
+
+In app/team.py a second agent reviews its answers; the functions at the end run a turn of either."""
 import json
 import logging
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -11,6 +14,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt.chat_agent_executor import AgentState
 from sqlalchemy import text
 
 from app import inventory
@@ -32,6 +36,14 @@ SYSTEM_PROMPT = (
 )
 
 
+def run_guarded_select(query: str) -> tuple[str, list[str], list]:
+    """The only way to the database for SQL that a model wrote. Raises UnsafeQueryError before anything is sent."""
+    safe_query = validate_select(query)
+    with get_readonly_engine().connect() as conn:
+        result = conn.execute(text(safe_query))
+        return safe_query, list(result.keys()), result.fetchmany(MAX_ROWS)
+
+
 # ------------------------------------------------------------------ tools
 # Each tool returns (text for the LLM, artifact for us). The artifact carries the citations.
 @tool(response_format="content_and_artifact")
@@ -47,16 +59,10 @@ def check_inventory_sql(query: str) -> tuple[str, dict]:
     Input must be a single SELECT statement without comments.
     """
     try:
-        safe_query = validate_select(query)
+        safe_query, columns, rows = run_guarded_select(query)
     except UnsafeQueryError as exc:
         logger.warning("Rejected SQL from agent: %r (%s)", query, exc)
         return f"Query rejected: {exc}", {"citations": []}
-
-    try:
-        with get_readonly_engine().connect() as conn:
-            result = conn.execute(text(safe_query))
-            columns = list(result.keys())
-            rows = result.fetchmany(MAX_ROWS)
     except Exception as exc:
         logger.exception("SQL tool database error")
         return f"Database Error: {exc}", {"citations": []}
@@ -93,31 +99,49 @@ TOOLS = [check_inventory_sql, search_guidelines, get_inventory_alerts]
 
 
 # ------------------------------------------------------------------ agent construction
+class AssistantState(AgentState):
+    feedback: str  # why the reviewer sent the last draft back; empty otherwise
+
+
 def _prompt(state: dict) -> list:
     """System prompt + a bounded window of the conversation (keeps long chats within the context size)."""
     messages = state["messages"]
     trimmed = trim_messages(messages, strategy="last", token_counter=len,
                             max_tokens=get_settings().history_max_messages, start_on="human", include_system=False)
-    system = SystemMessage(f"{SYSTEM_PROMPT} Today's date is {date.today().isoformat()}.")
-    return [system, *(trimmed or messages[-6:])]
+    system = f"{SYSTEM_PROMPT} Today's date is {date.today().isoformat()}."
+    if state.get("feedback"):
+        system += (" A reviewer rejected your last draft of this answer: " + state["feedback"] +
+                   " Look the facts up again with the tools and answer with what they return. Do not mention the review.")
+    return [SystemMessage(system), *(trimmed or messages[-6:])]
+
+
+def build_llm():
+    from langchain_groq import ChatGroq
+
+    settings = get_settings()
+    if not settings.groq_api_key:
+        raise RuntimeError("GROQ_API_KEY is not set.")
+    return ChatGroq(model=settings.groq_model, temperature=0, api_key=settings.groq_api_key)
+
+
+def build_assistant(llm, **options):
+    return create_react_agent(llm, TOOLS, prompt=_prompt, **options)
 
 
 def build_agent(llm=None, checkpointer=None):
-    if llm is None:
-        from langchain_groq import ChatGroq
-
-        settings = get_settings()
-        if not settings.groq_api_key:
-            raise RuntimeError("GROQ_API_KEY is not set.")
-        llm = ChatGroq(model=settings.groq_model, temperature=0, api_key=settings.groq_api_key)
+    """The assistant alone, without a reviewer."""
     # MemorySaver keeps conversations in this process' RAM. For several containers / restarts use a
     # persistent checkpointer (langgraph-checkpoint-postgres) instead.
-    return create_react_agent(llm, TOOLS, prompt=_prompt, checkpointer=checkpointer or MemorySaver())
+    return build_assistant(llm or build_llm(), checkpointer=checkpointer or MemorySaver())
 
 
 @lru_cache
 def get_agent():
-    return build_agent()
+    if not get_settings().review_answers:
+        return build_agent()
+    from app.team import build_team  # imports this module
+
+    return build_team(build_llm())
 
 
 # ------------------------------------------------------------------ running a turn
@@ -126,9 +150,10 @@ class TurnResult:
     answer: str
     citations: list[dict]
     tools_used: list[str]
+    review: dict | None = None  # only when a reviewer read the answer
 
 
-def _as_text(content) -> str:
+def as_text(content) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -172,19 +197,30 @@ def run_turn(agent, username: str, session_id: str, query: str) -> TurnResult:
             tools_used.append(m.name)
             if isinstance(m.artifact, dict):
                 citations.extend(m.artifact.get("citations", []))
-    answer = next((_as_text(m.content) for m in reversed(turn) if isinstance(m, AIMessage) and m.content), "")
-    return TurnResult(answer or "The agent produced no final answer.", _dedupe(citations), list(dict.fromkeys(tools_used)))
+    answer = next((as_text(m.content) for m in reversed(turn) if isinstance(m, AIMessage) and m.content), "")
+    return TurnResult(answer or "The agent produced no final answer.", _dedupe(citations), list(dict.fromkeys(tools_used)),
+                      state.get("review") or None)
 
 
 def stream_turn(agent, username: str, session_id: str, query: str) -> Iterator[dict]:
-    """Yield server-sent-event dicts: session, tool_call, tool_result, token, citations, done / error."""
+    """Yield server-sent-event dicts: session, tool_call, tool_result, review, token, citations, done / error.
+
+    With a reviewer the draft is held back: its tokens are sent once it is approved, so nobody reads an answer that is
+    then taken away again.
+    """
     yield {"event": "session", "data": {"session_id": session_id}}
     citations: list[dict] = []
     tools_used: list[str] = []
     parts: list[str] = []
     try:
-        for chunk, _meta in agent.stream({"messages": [("user", query)]}, config=_config(username, session_id),
-                                         stream_mode="messages"):
+        config = _config(username, session_id)
+        held = False
+        for path, (chunk, _meta) in agent.stream({"messages": [("user", query)]}, config=config,
+                                                 stream_mode="messages", subgraphs=True):
+            node = path[0].split(":")[0] if path else ""
+            if node == "reviewer" or (held and not path):  # its own work, and messages the graph repeats
+                continue
+            held = held or node == "assistant"
             if isinstance(chunk, ToolMessage):
                 tools_used.append(chunk.name)
                 if isinstance(chunk.artifact, dict):
@@ -194,10 +230,16 @@ def stream_turn(agent, username: str, session_id: str, query: str) -> Iterator[d
                 for call in chunk.tool_call_chunks or []:
                     if call.get("name"):
                         yield {"event": "tool_call", "data": {"name": call["name"]}}
-                piece = _as_text(chunk.content)
-                if piece and not chunk.tool_call_chunks:
+                piece = as_text(chunk.content)
+                if piece and not chunk.tool_call_chunks and not held:
                     parts.append(piece)
                     yield {"event": "token", "data": {"text": piece}}
+        if held:
+            state = agent.get_state(config).values
+            yield {"event": "review", "data": state["review"]}
+            for piece in re.findall(r"\s*\S+", as_text(state["messages"][-1].content)):
+                parts.append(piece)
+                yield {"event": "token", "data": {"text": piece}}
     except GraphRecursionError:
         yield {"event": "token", "data": {"text": LIMIT_MESSAGE}}
         parts.append(LIMIT_MESSAGE)
