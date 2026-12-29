@@ -14,6 +14,11 @@
 
 ## 1. Test Suite & Code Coverage Baseline
 
+> **Update, 29 December 2026** (version 2.1.0, with the reviewer agent and the MCP server): **135 passed**, 0 failed; **93%** of 1,360
+> statements. The model-free fact check catches 100 of 107 altered facts and rejects 0 of 40 true answers
+> (`python -m eval.run_fact_check_eval`); the 7 it misses swap one value for another one from the same passage. The table below is the
+> baseline of October 2026. The latencies in section 3 are without the reviewer, which adds one model call.
+
 - **Total Test Cases:** 90 collected and executed
 - **Pass / Fail:** **90 passed**, 0 failed (100% test pass rate in 85.01s)
 - **Overall Code Coverage:** **94%** (1,031 statements, 66 missed)

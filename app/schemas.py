@@ -52,6 +52,7 @@ class ChatResponse(BaseModel):
     session_id: str
     citations: list[dict[str, Any]] = []
     tools_used: list[str] = []
+    review: dict[str, Any] | None = None
 
 
 class MovementRequest(BaseModel):

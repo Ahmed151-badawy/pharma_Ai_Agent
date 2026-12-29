@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.11", "3.12"]
     services:
       postgres:
         image: postgres:16-alpine
@@ -35,6 +35,20 @@ jobs:
         run: ruff check .
       - name: Tests (real PostgreSQL, fake embeddings, scripted LLM)
         run: pytest -v
+      - name: Fact check of the reviewer
+        run: python -m eval.run_fact_check_eval
+
+  azure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The Azure template compiles without warnings
+        run: |
+          az bicep install
+          az bicep build --file deploy/azure/main.bicep --stdout > /dev/null 2> messages.txt || { cat messages.txt; exit 1; }
+          cat messages.txt; ! grep -E "Warning|Error" messages.txt
+      - name: The deployment script is sound
+        run: shellcheck deploy/azure/deploy.sh
 
   docker:
     runs-on: ubuntu-latest

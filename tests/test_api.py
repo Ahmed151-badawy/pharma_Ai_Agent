@@ -213,7 +213,8 @@ def test_document_upload_search_and_delete(client, admin_headers, viewer_headers
     doc_id = created.json()["id"]
 
     hits = client.get("/api/v1/documents/search?q=Zorbaxine refrigerated", headers=viewer_headers).json()
-    assert hits[0]["source"] == "note.txt" and hits[0]["doc_id"] == doc_id
+    # The test embeddings are random, so only the keyword half of the search means something: found, not found first.
+    assert [h["doc_id"] for h in hits if h["source"] == "note.txt"] == [doc_id]
     assert [d["filename"] for d in client.get("/api/v1/documents", headers=viewer_headers).json()] == ["note.txt"]
 
     assert client.delete(f"/api/v1/documents/{doc_id}", headers=admin_headers).status_code == 204

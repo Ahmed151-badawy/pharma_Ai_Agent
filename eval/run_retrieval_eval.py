@@ -111,7 +111,7 @@ def format_markdown_table(results_by_mode: dict[str, dict[str, Any]], title: str
         f"| **Hit@5** | {v.get('hit_at_5', 0):.1%} ({v.get('hit_at_5_count', 0)}/{n}) | {b.get('hit_at_5', 0):.1%} ({b.get('hit_at_5_count', 0)}/{n}) | {h.get('hit_at_5', 0):.1%} ({h.get('hit_at_5_count', 0)}/{n}) | {h.get('hit_at_5_count', 0) - v.get('hit_at_5_count', 0):+d} questions |",
         f"| **MRR**   | {v.get('mrr', 0):.4f} | {b.get('mrr', 0):.4f} | {h.get('mrr', 0):.4f} | {h.get('mrr', 0) - v.get('mrr', 0):+.4f} |",
     ]
-    return "\n".join(l for l in lines if l)
+    return "\n".join(line for line in lines if line)
 
 
 def main() -> None:

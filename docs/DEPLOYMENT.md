@@ -1,6 +1,6 @@
 # Deployment guide
 
-Three ways to run the project, from simplest to most production-like.
+Four ways to run the project, from simplest to most production-like.
 
 ## 1. Docker Compose (local / any VM)
 
@@ -44,6 +44,25 @@ Prerequisites: an RDS PostgreSQL instance, an ECR repository (or use GHCR), an A
 4. The container runs `alembic upgrade head` on every start, creates the read-only DB role (because
    `READONLY_DB_PASSWORD` is set) and starts the API. The RDS master user is allowed to create roles.
 5. **CD**: uncomment `deploy-ecs` in `cd.yml` and use GitHub OIDC (no long-lived AWS keys).
+
+## 5. Azure Container Apps
+
+`deploy/azure/main.bicep` describes everything: API with MCP server, web page, PostgreSQL Flexible Server, logs. `deploy/azure/deploy.sh`
+creates it. In [Azure Cloud Shell](https://shell.azure.com) (Bash) nothing has to be installed:
+
+```bash
+git clone https://github.com/Ahmed151-badawy/pharma_Ai_Agent && cd pharma_Ai_Agent/deploy/azure
+bash deploy.sh            # asks for the Groq key, creates everything, checks it, prints the addresses
+bash deploy.sh update     # after a new release
+bash deploy.sh remove     # deletes everything, data included
+```
+
+- The images come from GitHub Container Registry (section 2), so the two packages must be public.
+- Passwords and keys become Container Apps secrets. The script makes them up itself and shows only the first admin's, once.
+- **Cost.** Both apps sleep when nobody uses them (the first visitor then waits about a minute); the consumption plan has a free amount
+  every month. The database runs all the time: `B1ms` with 32 GB is part of the free offer of new accounts for 12 months, after that it is
+  billed. Check the current prices, set a budget alert in the portal (Cost Management), and remove what you no longer need.
+- Some regions refuse small databases to new accounts. Then: `LOCATION=<another region> RESOURCE_GROUP=doesy2 bash deploy.sh`.
 
 ### Known limits you must handle before real production use
 | Limit | Why | Fix |
